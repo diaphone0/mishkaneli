@@ -21,6 +21,7 @@ DEFAULT_SEPHARDI_LABEL = "ספרדי"
 DEFAULT_ASHKENAZI_LABEL = "אשכנזי"
 VALID_ORDERS = ("chronological", "time", "concat")
 VALID_EXTRA_TABLE_MODES = ("all", "both", "chol", "shabbos")
+MIN_EXTRA_TABLE_ORDER = -2
 VALID_GROUP_UNMATCHED_ORDERS = ("chronological", "below")
 VALID_SINGLE_ROW_LABEL_STYLES = ("inline", "below_time", "below_all")
 
@@ -37,6 +38,7 @@ class ExtraTableConfig:
     title: str
     rows: list[tuple[str, str]] = field(default_factory=list)
     mode: str = "all"
+    order: int | None = None
 
 
 @dataclass
@@ -161,6 +163,21 @@ def _parse_location_field(raw: object, source: str) -> LocationConfig | None:
     return LocationConfig(latitude=lat, longitude=lon, elevation=elev)
 
 
+def normalize_extra_table_order(raw: object) -> int | None:
+    """Normalizes an ``extra_tables[*].order`` value.
+
+    Valid values are integers ``>= -2`` (``-2`` = before the chol table,
+    ``-1`` = before the shabbos table, ``>= 0`` = after the main schedule tables).
+    ``None`` or any illegal value (booleans, floats, strings, integers ``< -2``, etc.)
+    returns ``None`` so the table falls back to automatic JSON-list ordering.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    if raw < MIN_EXTRA_TABLE_ORDER:
+        return None
+    return raw
+
+
 def _parse_extra_tables_field(raw: object, source: str) -> list[ExtraTableConfig]:
     if raw is None:
         return []
@@ -217,7 +234,15 @@ def _parse_extra_tables_field(raw: object, source: str) -> list[ExtraTableConfig
                     f"{source}: 'extra_tables[{idx}].rows[{r_idx}]' must be a [time, desc] list"
                 )
 
-        tables.append(ExtraTableConfig(title=raw_title, rows=parsed_rows, mode=raw_mode))
+        order = normalize_extra_table_order(entry.get("order"))
+        tables.append(
+            ExtraTableConfig(
+                title=raw_title,
+                rows=parsed_rows,
+                mode=raw_mode,
+                order=order,
+            )
+        )
 
     return tables
 

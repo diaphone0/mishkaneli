@@ -66,6 +66,7 @@ from config import (  # noqa: E402
     _parse_schedule_groups_field,
     apply_cli_overrides,
     load_config,
+    normalize_extra_table_order,
 )
 from fetch_prayer_times import redact_url_secrets  # noqa: E402
 
@@ -1001,6 +1002,26 @@ def _extra_table_applies_to_mode(table_mode: str, report_mode: str) -> bool:
     return True
 
 
+def _extra_table_sort_key(order: object, seq_idx: int) -> tuple[int, int, int]:
+    """Returns the card sort key ``(slot_group, order_val, seq_idx)`` relative to
+    the main schedule cards (chol = ``(-2, 1, 0)``, shabbos = ``(-1, 1, 0)``):
+
+    - ``order == -2``: ``(-2, 0, seq_idx)`` -> before the chol card
+    - ``order == -1``: ``(-1, 0, seq_idx)`` -> before the shabbos card
+    - ``order >= 0``:  ``(0, order, seq_idx)`` -> after the main cards, ascending
+    - ``order`` omitted / illegal: ``(1, 0, seq_idx)`` -> after explicit ``>= 0``
+      cards, preserving JSON list order
+    """
+    eff_order = normalize_extra_table_order(order)
+    if eff_order == -2:
+        return (-2, 0, seq_idx)
+    if eff_order == -1:
+        return (-1, 0, seq_idx)
+    if eff_order is not None:
+        return (0, eff_order, seq_idx)
+    return (1, 0, seq_idx)
+
+
 def _render_extra_table_card(
     table: ExtraTableConfig,
     tag_renderer: Callable[[str], str] | None = None,
@@ -1087,10 +1108,11 @@ def render_html_report(
 
     ``report_title``, ``report_subtitle``, and ``report_footer`` override the
     default header/footer lines when non-``None``; passing ``""`` explicitly
-    hides that line. ``extra_tables`` optionally appends custom cards whose
-    ``title`` and ``[time, desc]`` rows also expand ``#TAG`` placeholders when
-    ``tag_renderer`` is provided. ``chol_groups`` / ``shabbos_groups`` optionally
-    collapse matching schedule rows into compact comma-separated time lists.
+    hides that line. ``extra_tables`` optionally adds custom cards (positioned
+    via ``order``: ``-2`` before chol, ``-1`` before shabbos, ``>= 0`` or
+    omitted after) whose ``title`` and ``[time, desc]`` rows also expand ``#TAG``
+    placeholders when ``tag_renderer`` is provided. ``chol_groups`` / ``shabbos_groups``
+    optionally collapse matching schedule rows into compact comma-separated time lists.
     ``report_footer`` may also contain ``"{updated_at}"``.
     """
     if mode not in ("both", "chol", "shabbos"):
@@ -1126,7 +1148,7 @@ def render_html_report(
         "</div>"
     )
 
-    sections_html: list[str] = []
+    ordered_sections: list[tuple[tuple[int, int, int], str]] = []
     if mode in ("both", "chol"):
         weekday_rows_html = _render_html_rows(
             payload.get("weekday", []),
@@ -1166,13 +1188,16 @@ def render_html_report(
             weekday_table_body = f"""          <tbody>
 {weekday_rows_html}
           </tbody>"""
-        sections_html.append(
-            f"""      <section class="card">
+        ordered_sections.append(
+            (
+                (-2, 1, 0),
+                f"""      <section class="card">
         {weekday_header_html}
         <table class="schedule">
 {weekday_table_body}
         </table>
-      </section>"""
+      </section>""",
+            )
         )
     if mode in ("both", "shabbos"):
         shabbos_rows_html = _render_html_rows(
@@ -1213,13 +1238,16 @@ def render_html_report(
             shabbos_table_body = f"""          <tbody>
 {shabbos_rows_html}
           </tbody>"""
-        sections_html.append(
-            f"""      <section class="card">
+        ordered_sections.append(
+            (
+                (-1, 1, 0),
+                f"""      <section class="card">
         {shabbos_header_html}
         <table class="schedule">
 {shabbos_table_body}
         </table>
-      </section>"""
+      </section>""",
+            )
         )
 
     if extra_tables:
@@ -1230,12 +1258,15 @@ def render_html_report(
             else:
                 normalized_tables.extend(_parse_extra_tables_field([item], f"extra_tables[{idx}]"))
 
-        for tbl in normalized_tables:
+        for seq_idx, tbl in enumerate(normalized_tables):
             if not _extra_table_applies_to_mode(tbl.mode, mode):
                 continue
             card_html = _render_extra_table_card(tbl, tag_renderer=tag_renderer)
             if card_html is not None:
-                sections_html.append(card_html)
+                ordered_sections.append((_extra_table_sort_key(tbl.order, seq_idx), card_html))
+
+    ordered_sections.sort(key=lambda item: item[0])
+    sections_html = [card_html for _, card_html in ordered_sections]
 
     title_suffix = {
         "both": "זמני תפילות",

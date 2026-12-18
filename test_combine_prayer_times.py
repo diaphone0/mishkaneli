@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -756,6 +757,90 @@ class CombinePrayerTimesTests(unittest.TestCase):
             disk_text = out_path.read_text(encoding="utf-8")
             self.assertIn("כותרת משנה חדשה", disk_text)
             self.assertIn("עודכן: 10:15", disk_text)
+
+    def test_extra_tables_ordering(self) -> None:
+        combined, chol, shabbos = cpt.combine_boards(self.sephardi_sample, self.ashkenazi_sample)
+
+        raw_tables = [
+            {"title": "ללא סדר א", "rows": [["", "שורה"]]},
+            {"title": "סדר לא חוקי שלילי", "order": -3, "rows": [["", "שורה"]]},
+            {"title": "אחרי שבת 2-א", "order": 2, "rows": [["", "שורה"]]},
+            {"title": "לפני שבת א", "order": -1, "rows": [["", "שורה"]]},
+            {"title": "סדר בוליאני", "order": True, "rows": [["", "שורה"]]},
+            {"title": "לפני חול א", "order": -2, "rows": [["", "שורה"]]},
+            {"title": "אחרי שבת 0", "order": 0, "rows": [["", "שורה"]]},
+            {"title": "לפני שבת ב", "order": -1, "rows": [["", "שורה"]]},
+            {"title": "סדר מחרוזת", "order": "first", "rows": [["", "שורה"]]},
+            {"title": "לפני חול ב", "order": -2, "rows": [["", "שורה"]]},
+            {"title": "אחרי שבת 2-ב", "order": 2, "rows": [["", "שורה"]]},
+            {"title": "סדר עשרוני", "order": 1.5, "rows": [["", "שורה"]]},
+            {"title": "ללא סדר ב", "order": None, "rows": [["", "שורה"]]},
+        ]
+
+        cfg = mg_config.combine_config_from_dict({"extra_tables": raw_tables})
+        self.assertEqual(
+            [t.order for t in cfg.extra_tables],
+            [None, None, 2, -1, None, -2, 0, -1, None, -2, 2, None, None],
+        )
+
+        def card_titles(doc: str) -> list[str]:
+            return [
+                re.sub(r"<[^>]+>", "", m).strip()
+                for m in re.findall(r'<h2 class="card-header[^"]*">(.*?)</h2>', doc, flags=re.DOTALL)
+            ]
+
+        both_doc = cpt.render_html_report(combined, mode="both", extra_tables=cfg.extra_tables)
+        self.assertEqual(
+            card_titles(both_doc),
+            [
+                "לפני חול א",
+                "לפני חול ב",
+                "זמני תפילות לימי חול",
+                "לפני שבת א",
+                "לפני שבת ב",
+                "זמני תפילות לשבת ומועד",
+                "אחרי שבת 0",
+                "אחרי שבת 2-א",
+                "אחרי שבת 2-ב",
+                "ללא סדר א",
+                "סדר לא חוקי שלילי",
+                "סדר בוליאני",
+                "סדר מחרוזת",
+                "סדר עשרוני",
+                "ללא סדר ב",
+            ],
+        )
+
+        # Single-schedule modes and direct ExtraTableConfig with out-of-range order
+        direct_tables = [
+            mg_config.ExtraTableConfig(title="ללא סדר ישיר", rows=[("", "א")], order=-99),
+            mg_config.ExtraTableConfig(title="לפני שבת ישיר", rows=[("", "ב")], order=-1),
+            mg_config.ExtraTableConfig(title="לפני חול ישיר", rows=[("", "ג")], order=-2),
+            mg_config.ExtraTableConfig(title="אחרי הכל 0", rows=[("", "ד")], order=0),
+        ]
+        chol_doc = cpt.render_html_report(chol, mode="chol", extra_tables=direct_tables)
+        self.assertEqual(
+            card_titles(chol_doc),
+            [
+                "לפני חול ישיר",
+                "זמני תפילות לימי חול",
+                "לפני שבת ישיר",
+                "אחרי הכל 0",
+                "ללא סדר ישיר",
+            ],
+        )
+
+        shabbos_doc = cpt.render_html_report(shabbos, mode="shabbos", extra_tables=direct_tables)
+        self.assertEqual(
+            card_titles(shabbos_doc),
+            [
+                "לפני חול ישיר",
+                "לפני שבת ישיר",
+                "זמני תפילות לשבת ומועד",
+                "אחרי הכל 0",
+                "ללא סדר ישיר",
+            ],
+        )
 
 
 if __name__ == "__main__":
